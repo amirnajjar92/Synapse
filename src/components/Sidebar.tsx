@@ -317,6 +317,23 @@ export default function Sidebar() {
             <button
               onClick={() => {
                 setIsOpen(false);
+                router.push('/sugar-free');
+              }}
+              className="group flex items-center gap-3 px-4 py-3 rounded-lg text-white/80 hover:text-black hover:bg-white transition-all duration-200"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 2l9 5v10l-9 5-9-5V7z" />
+                <path d="M3 7l9 5 9-5M12 12v10" />
+              </svg>
+              <div className="flex-1 min-w-0 text-left">
+                <p className="font-medium leading-tight">Sugar Free</p>
+                <p className="text-[10px] text-white/45 group-hover:text-black/60 leading-tight mt-0.5">Count your sugar-free days</p>
+              </div>
+            </button>
+
+            <button
+              onClick={() => {
+                setIsOpen(false);
                 const active = activePlans[0];
                 router.push(active ? `/monitor?planId=${active.id}` : '/monitor');
               }}
