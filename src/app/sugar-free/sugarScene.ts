@@ -216,6 +216,7 @@ export class SugarScene {
   private gravity = { x: 0, y: 1 };
   private gravityTarget = { x: 0, y: 1 };
   private wokeAt = { x: 0, y: 1 };
+  private shake = { x: 0, y: 0 };
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -252,6 +253,12 @@ export class SugarScene {
   /** Gravity in screen axes; (0, 1) is a phone held upright. */
   setGravity(x: number, y: number) {
     this.gravityTarget = { x, y };
+  }
+
+  /** Jolt from moving the phone, in g along the screen axes; fades by itself. */
+  setShake(x: number, y: number) {
+    this.shake = { x: clamp(x, -3, 3), y: clamp(y, -3, 3) };
+    this.cubes.forEach((c) => Matter.Sleeping.set(c.body, false));
   }
 
   get busy() {
@@ -406,8 +413,11 @@ export class SugarScene {
     const k = Math.min(1, dt * 8);
     this.gravity.x += (this.gravityTarget.x - this.gravity.x) * k;
     this.gravity.y += (this.gravityTarget.y - this.gravity.y) * k;
-    this.engine.gravity.x = this.gravity.x;
-    this.engine.gravity.y = this.gravity.y;
+    this.engine.gravity.x = this.gravity.x + this.shake.x;
+    this.engine.gravity.y = this.gravity.y + this.shake.y;
+    const fade = Math.exp(-dt * 12);
+    this.shake.x *= fade;
+    this.shake.y *= fade;
     // resting cubes sleep, so a real tilt has to wake them
     if (Math.hypot(this.gravity.x - this.wokeAt.x, this.gravity.y - this.wokeAt.y) > 0.06) {
       this.wokeAt = { ...this.gravity };

@@ -18,8 +18,16 @@ const read = (key: string) => {
 const toLocalInput = (ms: number) =>
   new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
-type OrientationEventWithPermission = typeof DeviceOrientationEvent & {
-  requestPermission?: () => Promise<'granted' | 'denied'>;
+// Test mode (temporary): a made-up streak to try the page with.
+const TEST_CUBES = 24;
+const TEST_PERCENT = 34;
+
+type SensorWithPermission = { requestPermission?: () => Promise<'granted' | 'denied'> };
+
+/** Device axes (x right, y down) to screen axes for the current rotation. */
+const toScreen = (x: number, y: number): [number, number] => {
+  const angle = window.screen.orientation?.angle ?? 0;
+  return angle === 90 ? [y, -x] : angle === 180 ? [-x, -y] : angle === 270 ? [-y, x] : [x, y];
 };
 
 export default function SugarFreePage() {
@@ -37,7 +45,8 @@ export default function SugarFreePage() {
   const [sheet, setSheet] = useState(false);
   const [draft, setDraft] = useState('');
   const [needsTilt, setNeedsTilt] = useState(false);
-  // ?demo in development: play with the day without touching the saved streak
+  const [tiltLive, setTiltLive] = useState(false);
+  // test mode: play with the day without touching the saved streak
   const [demo, setDemo] = useState(false);
 
   const piledRef = useRef(0);
@@ -47,6 +56,33 @@ export default function SugarFreePage() {
     piledRef.current = n;
     setPiled(n);
     if (!demoRef.current) localStorage.setItem(PILED_KEY, String(n));
+  }, []);
+
+  const loadSaved = useCallback(() => {
+    const scene = sceneRef.current!;
+    const saved = read(START_KEY);
+    const done = saved ? Math.max(0, Math.floor((Date.now() - saved) / DAY_MS)) : 0;
+    const shown = Math.min(read(PILED_KEY), done);
+    demoRef.current = false;
+    piledRef.current = shown;
+    setDemo(false);
+    setPiled(shown);
+    setPercent(0);
+    setStart(saved || null);
+    scene.setProgress(0);
+    scene.setPile(shown);
+  }, []);
+
+  const loadTest = useCallback((cubes: number, pct: number) => {
+    const scene = sceneRef.current!;
+    demoRef.current = true;
+    piledRef.current = cubes;
+    setDemo(true);
+    setPiled(cubes);
+    setPercent(pct);
+    setStart(Date.now());
+    scene.setPile(cubes);
+    scene.setProgress(pct / 100);
   }, []);
 
   // ── scene ──
@@ -77,27 +113,11 @@ export default function SugarFreePage() {
     observer.observe(stageRef.current!);
 
     const params = new URLSearchParams(window.location.search);
-    if (process.env.NODE_ENV === 'development' && params.has('demo')) {
-      const day = Math.max(1, Number(params.get('demo')) || 24);
-      const pct = Number(params.get('p') ?? 34);
-      demoRef.current = true;
-      piledRef.current = day - 1;
-      setDemo(true);
-      setPiled(day - 1);
-      setPercent(pct);
-      setStart(Date.now());
-      scene.setPile(day - 1);
-      scene.setProgress(pct / 100);
+    if (params.has('demo')) {
+      const day = Math.min(400, Math.max(1, Number(params.get('demo')) || TEST_CUBES + 1));
+      loadTest(day - 1, Math.min(99, Math.max(0, Number(params.get('p') ?? TEST_PERCENT) || 0)));
     } else {
-      const saved = read(START_KEY);
-      if (saved) {
-        const done = Math.max(0, Math.floor((Date.now() - saved) / DAY_MS));
-        const shown = Math.min(read(PILED_KEY), done);
-        piledRef.current = shown;
-        setPiled(shown);
-        setStart(saved);
-        scene.setPile(shown);
-      }
+      loadSaved();
     }
     scene.start();
     setReady(true);
@@ -107,7 +127,7 @@ export default function SugarFreePage() {
       scene.destroy();
       sceneRef.current = null;
     };
-  }, [savePiled]);
+  }, [savePiled, loadSaved, loadTest]);
 
   // ── the day passing ──
   useEffect(() => {
@@ -141,33 +161,59 @@ export default function SugarFreePage() {
   // ── tilt ──
   useEffect(() => {
     if (typeof DeviceOrientationEvent === 'undefined') return;
+    let down = { x: 0, y: 1 }; // gravity along the device's own right / bottom edges
     const onTilt = (e: DeviceOrientationEvent) => {
       if (e.beta === null || e.gamma === null) return;
       setNeedsTilt(false);
+      setTiltLive(true);
       const beta = (e.beta * Math.PI) / 180;
       const gamma = (e.gamma * Math.PI) / 180;
-      // gravity along the device's own right / bottom edges…
-      const x = Math.cos(beta) * Math.sin(gamma);
-      const y = Math.sin(beta);
-      // …turned to match the way the screen is currently rotated
-      const angle = window.screen.orientation?.angle ?? 0;
-      const [sx, sy] =
-        angle === 90 ? [y, -x] : angle === 180 ? [-x, -y] : angle === 270 ? [-y, x] : [x, y];
-      sceneRef.current?.setGravity(sx, sy);
+      down = { x: Math.cos(beta) * Math.sin(gamma), y: Math.sin(beta) };
+      sceneRef.current?.setGravity(...toScreen(down.x, down.y));
+    };
+    const onMove = (e: DeviceMotionEvent) => {
+      const a = e.acceleration;
+      const g = e.accelerationIncludingGravity;
+      if (!a || !g || a.x === null || a.y === null || g.x === null || g.y === null) return;
+      if (Math.hypot(a.x, a.y) < 1.2) return; // hand tremble
+      // iOS and Android report opposite signs; the gravity part tells which one this is
+      const agrees = (g.x - a.x) * -down.x + (g.y - a.y) * down.y;
+      const sign = agrees < 0 ? -1 : 1;
+      // loose cubes lag behind, so they feel a push against the movement
+      sceneRef.current?.setShake(...toScreen((-a.x * sign) / 9.8, (a.y * sign) / 9.8));
     };
     window.addEventListener('deviceorientation', onTilt);
+    window.addEventListener('devicemotion', onMove);
     // iOS only sends motion after the person allows it from a tap
-    setNeedsTilt(typeof (DeviceOrientationEvent as OrientationEventWithPermission).requestPermission === 'function');
-    return () => window.removeEventListener('deviceorientation', onTilt);
+    setNeedsTilt(typeof (DeviceOrientationEvent as SensorWithPermission).requestPermission === 'function');
+    return () => {
+      window.removeEventListener('deviceorientation', onTilt);
+      window.removeEventListener('devicemotion', onMove);
+    };
   }, []);
 
+  /** Has to run straight from a tap, or iOS refuses to ask. */
   const allowTilt = async () => {
     try {
-      await (DeviceOrientationEvent as OrientationEventWithPermission).requestPermission?.();
+      await Promise.all([
+        (DeviceOrientationEvent as SensorWithPermission).requestPermission?.(),
+        (DeviceMotionEvent as SensorWithPermission).requestPermission?.(),
+      ]);
     } catch (e) {
       console.error('Motion permission failed:', e);
     }
     setNeedsTilt(false);
+  };
+
+  const toggleTest = () => {
+    if (completing) return;
+    if (demo) {
+      window.history.replaceState(null, '', window.location.pathname);
+      loadSaved();
+      return;
+    }
+    if (needsTilt) allowTilt();
+    loadTest(TEST_CUBES, TEST_PERCENT);
   };
 
   // ── streak controls ──
@@ -242,34 +288,59 @@ export default function SugarFreePage() {
 
         <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
-        {needsTilt && start && (
+        {needsTilt && start && !demo && (
           <button
             type="button"
             onClick={allowTilt}
-            className={`absolute right-4 z-10 rounded-full bg-white/10 px-4 py-2 text-xs text-white/80 ${demo ? 'top-[136px]' : 'top-6'}`}
+            className="absolute right-4 top-20 z-10 rounded-full bg-white/10 px-4 py-2 text-xs text-white/80"
           >
             Let cubes roll with tilt
           </button>
         )}
 
         {demo && (
-          <div className="absolute right-3 top-3 z-10 flex w-36 flex-col gap-1 rounded-lg bg-white/10 p-2 text-[10px] text-white/80">
+          <div className="absolute right-4 top-[72px] z-10 flex w-36 flex-col gap-1 rounded-lg bg-[#2a2a2a] p-2 text-[10px] text-white/80">
             <label>
               Day {percent}%
-              <input type="range" min={0} max={99} value={Math.min(percent, 99)} disabled={completing} className="w-full"
+              <input type="range" min={0} max={99} value={Math.min(percent, 99)} disabled={completing} className="block w-full"
                 onChange={(e) => { setPercent(+e.target.value); sceneRef.current?.setProgress(+e.target.value / 100); }} />
             </label>
-            <label>
-              Tilt
-              <input type="range" min={-180} max={180} defaultValue={0} className="w-full"
-                onChange={(e) => { const a = (+e.target.value * Math.PI) / 180; sceneRef.current?.setGravity(Math.sin(a), Math.cos(a)); }} />
-            </label>
-            <button type="button" onClick={demoComplete} disabled={completing} className="rounded bg-white py-1 text-black disabled:opacity-40">
-              Complete day
-            </button>
+            {tiltLive ? (
+              <span>Tilt sensor on</span>
+            ) : needsTilt ? (
+              <button type="button" onClick={allowTilt} className="rounded bg-white/15 py-1.5">Turn on tilt</button>
+            ) : (
+              <label>
+                Tilt (no sensor)
+                <input type="range" min={-180} max={180} defaultValue={0} className="block w-full"
+                  onChange={(e) => { const a = (+e.target.value * Math.PI) / 180; sceneRef.current?.setGravity(Math.sin(a), Math.cos(a)); }} />
+              </label>
+            )}
+            <div className="flex gap-1">
+              <button type="button" onClick={demoComplete} disabled={completing} className="flex-1 rounded bg-white py-1.5 text-black disabled:opacity-40">
+                Finish day
+              </button>
+              <button type="button" onClick={() => loadTest(TEST_CUBES, TEST_PERCENT)} disabled={completing} className="flex-1 rounded bg-white/15 py-1.5 disabled:opacity-40">
+                Reset
+              </button>
+            </div>
           </div>
         )}
       </div>
+
+      <button
+        type="button"
+        onClick={toggleTest}
+        disabled={completing}
+        aria-pressed={demo}
+        aria-label={demo ? 'Leave test mode' : 'Open test mode'}
+        className="absolute right-4 top-4 z-10 flex h-12 w-12 items-center justify-center rounded-full disabled:opacity-40"
+        style={{ background: demo ? '#ffffff' : 'rgba(55, 65, 81, 0.8)', color: demo ? '#000000' : '#ffffff' }}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7 15h10" />
+        </svg>
+      </button>
 
       <div className="absolute left-4 top-4 z-10"><BurgerMenuButton /></div>
       <FloatingNavBar />
